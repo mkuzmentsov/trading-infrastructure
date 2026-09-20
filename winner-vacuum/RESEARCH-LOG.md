@@ -1005,3 +1005,7 @@ Fourth perfect day of the era (55-0, 58-0, 61-0, now 46-0). Zero halts/errors/ab
 
 ## 2026-09-19 03:45K — Day close 2026-09-18 (UTC): +$21.16 (67-1)
 5m fleet FINAL: bnb 13-0 +6.81 | btc 10-0 +2.69 | doge 20-1 −1.96 (one $5 data-mode stake, the day's only loss) | eth 0-0 | hype 0-0 | sol 24-0 +13.62 (incl +$6.5 cheap-fill win). Near-perfect day. Zero halts/errors/abandons. eth/xrp 9th consecutive silent day. Balance 03:44K **$498.75 — record close again** (3rd straight: $470.41 → $479.67 → $498.75); $500 in reach. Era 20 days ≈ +$368 booked (~$18/day booked). Best 4-day run of the era: +$47.21, +$23.55 (perfect), −$9.91, +$21.16.
+
+## 2026-09-20 03:50K — Day close 2026-09-19 (UTC): −$8.89 (47-1)
+5m fleet FINAL: bnb 8-1 −21.00 (day's only loss: −$22.62 cheap-fill trap, ask 0.86 → 0.844 avg at |est| 0.8bps, tl 18.4 — the marginal-margin cell; single clip, no ladder, well under halt) | btc 8-0 +5.30 (incl +$3.4 cheap-fill win) | doge 18-0 +1.60 | eth 0-0 | hype 0-0 | sol 13-0 +5.21 | xrp 0-0.
+Same shape as 09-16: one trap vs 47 grinding wins. Zero halts/errors/abandons. eth/xrp 10th silent day. Milestone: **$500 crossed 05:48K** ($500.65; peak read $506.11 ~18:00K) — $180.87 trough → $500 in 20 days; close read 03:48K $489.15 after the trap. Ops: hourly cron renewed (6daba7e8, expires ~09-26). Era 21 days ≈ +$359 booked (~$17/day booked).
