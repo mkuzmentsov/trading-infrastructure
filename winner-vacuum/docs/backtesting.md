@@ -1045,3 +1045,86 @@ that is actually paid, its t was already computed on **non-overlapping blocks (n
 the load-bearing evidence is **structural, not statistical** (66% of hours sit at exactly the
 +0.00125%/hr floor; 22 of 22 months positive). ⚠️ But **monthly blocks are themselves persistent**,
 so **lean on the floor share and month-by-month consistency, never on the carry's t = +3.21.**
+
+---
+
+## Bug #54 — a tape-confirmation window may decide WHETHER you filled, never AT WHAT PRICE
+*2026-09-18, mine, caught by instrument disagreement*
+
+Testing "wait for the token's ask to dip, then buy" (`strat-dip-entry-20260918.md`), my
+`confirmed()` helper returned `min(prints <= limit)` over the 0.4 s forward window and I
+**filled at that price**. That borrows **9.7 c/share from the future**. The house rule is
+price-improvement cap **0 c**: confirm with the print, fill **at the displayed ask**.
+
+| | first (wrong) cut | rescored at the displayed ask |
+|---|---|---|
+| DIP 2c, matched vs immediate | **+$28.69** | — |
+| DIP 2c absolute | +$10.72 | **−$2.06** |
+| LOO-day / LOO-coin | **6/6 and 7/7 positive** | negative |
+| fill-level t | **+2.36** | — |
+
+It passed *every* robustness cut I had — leave-one-day-out, leave-one-coin-out, ex-top-5,
+per-coin 6/7 — because **robustness cuts test whether a result is driven by a few rows, not
+whether the row values are legitimate.** A clairvoyant fill is uniformly clairvoyant; it is
+robust precisely because it is fake.
+
+**What caught it:** two independent instruments disagreed in **sign** — the live fill ledger
+(real executed money, 32 days) said dip-buying loses at −5.48% ROI with 0/20 LOO-day folds
+positive, while the tape sim said it wins. The ledger was right.
+
+**Standing rules:**
+1. Any fill-simulation price must be a price that was **displayed at or before the decision
+   instant**. A forward window may gate the fill; it may never improve it.
+2. **Robustness cuts cannot detect look-ahead.** Against clairvoyance the only defences are a
+   latency ladder (a real edge decays as you slow down; a clairvoyant one *improves* — see the
+   ladder in `strat-dip-entry-20260918.md` §3) and a second instrument with independent
+   plumbing. Run both before believing any positive result.
+3. When a replay and the live ledger disagree in sign, **the ledger wins** and the replay is
+   assumed broken until the discrepancy is explained.
+
+## Bug #55 — never let a float32 column touch an epoch timestamp
+*2026-09-18, found by the quant lane in its own harness*
+
+Computing an event time as `int64_epoch_seconds + float32_seconds_offset`: under **NEP 50**
+NumPy resolves `int64 + float32` to **float32**, which carries ~7 significant digits. An epoch
+of 1.789e9 therefore quantises to roughly **64-second** steps. Every tape-confirmation lookup
+landed a minute away and returned **0.0%** confirmed instead of the true **31.3%**.
+
+It did not throw, and on this venue **0% is a believable number** given the ghost-quote
+history — it was only caught by brute-forcing the same statistic in pandas.
+
+**Rule:** cast every time axis to `float64` explicitly before arithmetic; never let a float32
+column touch an epoch. Sibling of #25 and #46 — all three are "the timestamp was silently
+wrong and the result still looked like a finding".
+
+## Bug #56 — `minimum_tick_size` is a FLOOR, not the in-force tick (extends #39)
+*2026-09-18, venue lane*
+
+`GET /tick-size?token_id=…` returned `{"minimum_tick_size": 0.001}` for **every** token
+queried, including mid-priced books whose `GET /book` simultaneously reported
+`tick_size: "0.01"`. The CLOB market object's `minimum_tick_size` and gamma's
+`orderPriceMinTickSize` behave the same way in some states.
+
+**Only `tick_size` inside `GET /book` and the WS `tick_size_change` event are authoritative.**
+
+Consequence for sims: the in-force tick is **1 cent from 0.01 to 0.99** (only (0.99, 1.00) is
+0.001), and **75.1% of bars never leave the 1-cent grid**. Any sim quoting at `mid − Δ` must
+snap Δ to the in-force tick or it invents prices the exchange would reject — e.g. a 0.5c
+improvement is not a legal price in three bars out of four. Same family as #51 ("REST tick
+fields are the configured floor").
+
+## Bug #45 (2026-09-21): the SAME too-strict-guard failure, second occurrence
+
+`tools/mrec/pm2pq.py` verified a converted file by reconciling output rows to
+raw lines, but inferred the `price_change` source-event count by de-duplicating
+`(t, ts)` pairs — which collapses distinct events sharing a millisecond. Result:
+**153 of 385 files reported MISMATCH and were never pruned**, so the converter
+added parquet while reclaiming nothing. FIXED with an exact counter
+(`n_pc += 1` per event): 0 mismatches on a mixed re-test, raw now shrinking.
+
+This is bug #24's sibling (venue2pq's prune never fired because the guard
+ignored deliberately-dropped depth-diff rows). **RULE, now twice-earned: a
+verify-then-delete guard must be asserted to FIRE at least once on real data
+before the job is trusted — a guard that is too strict fails silently and looks
+exactly like "working but nothing to do".** Check the delete side, not just the
+absence of errors.
