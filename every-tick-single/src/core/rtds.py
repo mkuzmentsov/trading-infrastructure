@@ -147,8 +147,13 @@ class RTDSState:
 rtds_state = RTDSState()
 
 
-async def run_rtds(topics=("crypto_prices_chainlink", "crypto_prices_twap_thirty")):
-    """Keep the RTDS subscription alive forever, reconnecting on any failure."""
+async def run_rtds(topics=("crypto_prices_chainlink", "crypto_prices_twap_thirty"),
+                   state: RTDSState | None = None):
+    """Keep the RTDS subscription alive forever, reconnecting on any failure.
+
+    `state` defaults to the module-global `rtds_state`; core/polybolt.py passes
+    a shadow state in PM_PRICE_FEED=both mode."""
+    st = rtds_state if state is None else state
     backoff = 1.0
     while True:
         try:
@@ -158,8 +163,8 @@ async def run_rtds(topics=("crypto_prices_chainlink", "crypto_prices_twap_thirty
                 # NOTE: no "filters" key — it silently kills the stream.
                 await ws.send(json.dumps({"action": "subscribe", "subscriptions": [
                     {"topic": t, "type": "update"} for t in topics]}))
-                rtds_state.session += 1
-                rtds_state.last_msg_at = time.time()
+                st.session += 1
+                st.last_msg_at = time.time()
                 backoff = 1.0
                 log.info("rtds: subscribed %s", ",".join(topics))
                 last_ping = time.time()
@@ -173,7 +178,7 @@ async def run_rtds(topics=("crypto_prices_chainlink", "crypto_prices_twap_thirty
                         await ws.send("PING")
                         last_ping = now
                     if not m or m in ("PONG", "PING"):
-                        if rtds_state.age() > 60:
+                        if st.age() > 60:
                             raise RuntimeError("rtds stalled")
                         continue
                     try:
@@ -182,7 +187,7 @@ async def run_rtds(topics=("crypto_prices_chainlink", "crypto_prices_twap_thirty
                         continue
                     for x in (d if isinstance(d, list) else [d]):
                         if isinstance(x, dict):
-                            rtds_state.ingest(x, now)
+                            st.ingest(x, now)
         except Exception as exc:
             log.warning("rtds: %s (reconnect in %.0fs)", exc, backoff)
             await asyncio.sleep(backoff)

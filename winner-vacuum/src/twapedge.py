@@ -42,6 +42,7 @@ from config import (BAR_SECONDS, DRY_RUN, LIVE_HALT_COOLDOWN_S,
 from core.gamma import grid_window_start, window_slug
 from core.pm_ws import pm_state, run_pm_ws, set_post_close_grace
 from core.rtds import rtds_state, run_rtds
+from core.polybolt import pb_stats, run_price_feed  # PM_PRICE_FEED (default rtds)
 from execution.events import EventLog
 
 COIN = os.getenv("COIN", "btc").lower()
@@ -1492,7 +1493,8 @@ class TwapEdge:
                    ticks=len(rtds_state.point.get(SYM, {})),
                    twap_ticks=len(rtds_state.twap.get(SYM, {})),
                    book=pm_state.ready,
-                   ws_stale_rc=getattr(pm_state, "stale_reconnects", 0))
+                   ws_stale_rc=getattr(pm_state, "stale_reconnects", 0),
+                   **pb_stats())              # {} unless PM_PRICE_FEED != rtds
 
     async def run(self):
         log.info("twapedge %s %s sym=%s size=%.0f live_size=%.0f thresh=%.2fbps "
@@ -1522,7 +1524,7 @@ class TwapEdge:
         if SNIPE_CAP > 0:
             # keep the ended market's book subscribed through the snipe window
             set_post_close_grace(SNIPE_WINDOW_S + 5)
-        await asyncio.gather(run_rtds(("crypto_prices_chainlink", TWAP_TOPIC)), run_pm_ws(), self.eval_loop(),
+        await asyncio.gather(run_price_feed(("crypto_prices_chainlink", TWAP_TOPIC)), run_pm_ws(), self.eval_loop(),
                              self.settle_loop(), self.verify_loop(),
                              self.snipe_loop(), self.warm_loop(),
                              self.prewarm_loop(), self.whale_loop(),

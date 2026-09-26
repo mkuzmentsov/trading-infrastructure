@@ -23,6 +23,7 @@ import websockets
 from config import BAR_SECONDS, COIN, POLYMARKET_WS, log
 from core.binance_ws import binance_state, run_binance_ws
 from core.rtds import rtds_state, run_rtds
+from core.polybolt import run_price_feed  # PM_PRICE_FEED (default rtds)
 from core.gamma import (fetch_market_for_window, get_up_down_tokens,
                         grid_window_start, next_window_start, window_slug)
 from ws_recorder import RotatingWriter, _seed_history
@@ -540,7 +541,7 @@ class MultiRecorder:
         if HREC_COIN and HREC_SUBS:
             log.info("hrec ON coin=%s subs=%s", HREC_COIN, ",".join(HREC_SUBS))
         _seed_history()
-        await asyncio.gather(run_binance_ws(), run_rtds(RTDS_TOPICS),
+        await asyncio.gather(run_binance_ws(), run_price_feed(RTDS_TOPICS),
                              self.discover_loop(),
                              self.resolve_loop(), self.ws_loop(), self.snap_loop(),
                              self.ev_drain_loop(), self.rest_reconcile_loop(),
