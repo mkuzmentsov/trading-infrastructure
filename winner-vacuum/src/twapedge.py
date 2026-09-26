@@ -120,6 +120,19 @@ WHALE_CAP = float(os.getenv("PM_TE_WHALE_CAP", "0.99"))
 # capped by WHALE_CAP. 0.98 skips the 0.99 grind (breakeven loss rate
 # ~0.9%, realised 1.3-1.6%; +$4 on 43% of stake 08-26..09-26).
 WHALE_MAX_SEEN = float(os.getenv("PM_TE_WHALE_MAX_SEEN", "0.99"))
+# Second buffer cent on in-band asks (docs/strat-vacmaker-exec-20260926.md).
+# Live ledger, seen <= 0.97: fills that landed ONE cent above the seen ask
+# (the book moved toward us during the ~450ms round trip) made +$68.6 on 117
+# fills (8 losses vs 11.1 market-implied, 7/7 LOO-coin positive, both halves
+# positive), while fills AT the seen ask made -$21.0 and 179 real (non-frozen)
+# misses won 91.6% at a mean seen 0.82. A FAK still fills at the best ask <=
+# limit, so the extra cent is paid only when the book sits exactly +2c.
+# WHALE_BUF2 = total buffer used when seen <= WHALE_BUF2_MAX_SEEN (0 = off);
+# WHALE_BUF2_AB=1 applies it on even 5m-bar indices only, so the buffer is
+# an A/B randomised by bar (event field `buf`) — judge it on that, not PnL.
+WHALE_BUF2 = float(os.getenv("PM_TE_WHALE_BUF2", "0"))
+WHALE_BUF2_MAX_SEEN = float(os.getenv("PM_TE_WHALE_BUF2_MAX_SEEN", "0.96"))
+WHALE_BUF2_AB = os.getenv("PM_TE_WHALE_BUF2_AB", "1") == "1"
 # Ladder clips beyond the first only on confirmed favorites: every laddered
 # loss bar (btc/hype 2026-08-17) was a mid-band double-down, while marginal
 # clips at >=0.94 ran 16/16. Clip 1 keeps the full MIN_ASK band.
@@ -1363,12 +1376,23 @@ class TwapEdge:
             return
         from engine.clob import post_signed_buy, sign_buy_order
         tick = pm_state.tick_size.get(token, 0.01)
-        px = round(min(ask + LIVE_PX_BUFFER, WHALE_CAP), 3)
+        buf = LIVE_PX_BUFFER
+        if (WHALE_BUF2 > 0 and ask <= WHALE_BUF2_MAX_SEEN
+                and (not WHALE_BUF2_AB or (bar.ws // BAR_SECONDS) % 2 == 0)):
+            buf = WHALE_BUF2
+        px = round(min(ask + buf, WHALE_CAP), 3)
+        # age of this side's local book: a frozen book (dead WS subscription,
+        # PONGs only) shows up here as ~T-elapsed seconds
+        side_ts = (pm_state.last_up_book_ts if side == "UP"
+                   else pm_state.last_down_book_ts)
+        book_age = round(time.time() - side_ts, 1) if side_ts else None
         t0 = time.time()
         try:
+            from engine.clob import LAST_POST_ERR
             signed = sign_buy_order(self.clob, token, sh, px, tick_size=tick)
             oid, matched, avg_px, filled = post_signed_buy(self.clob, signed,
                                                            "FAK")
+            post_err = LAST_POST_ERR[0][:80] if not filled else ""
         except Exception as exc:
             _event("PF_TE_LIVE_ERR", bar=bar.ws, err=str(exc)[:160])
             return
@@ -1400,7 +1424,8 @@ class TwapEdge:
                est_bps=est, tl=tl, clip=len(bar.whale),
                spent=round(bar.whale_spent, 2),
                disloc=disloc, dspent=round(bar.disloc_spent, 2),
-               ms=int((time.time() - t0) * 1000))
+               ms=int((time.time() - t0) * 1000), buf=round(buf, 3),
+               book_age=book_age, err=post_err or None)
 
     async def prewarm_loop(self):
         """Pay each market's ~300ms neg-risk REST lookup OUTSIDE the order
@@ -1466,7 +1491,8 @@ class TwapEdge:
                    rtds_lat=round(rtds_state.lat_ewma, 2),
                    ticks=len(rtds_state.point.get(SYM, {})),
                    twap_ticks=len(rtds_state.twap.get(SYM, {})),
-                   book=pm_state.ready)
+                   book=pm_state.ready,
+                   ws_stale_rc=getattr(pm_state, "stale_reconnects", 0))
 
     async def run(self):
         log.info("twapedge %s %s sym=%s size=%.0f live_size=%.0f thresh=%.2fbps "

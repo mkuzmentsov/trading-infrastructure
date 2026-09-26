@@ -27,6 +27,10 @@ bot:
   pmTeLiveInflightUsd: "30"
   # 2026-09-26 user: skip seen ask 0.99 (43% of stake, +$4/month); non-doge halved 26->13sh with ratchet fix (docs/strat-band-cap-sizing-20260926.md)
   pmTeWhaleMaxSeen: "0.98"
+  # 2026-09-26 exec round (docs/strat-vacmaker-exec-20260926.md): dead-book-feed watchdog +
+  # randomised 2c-buffer A/B at seen<=0.96 (even bars only; judge on event field buf)
+  pmWsStaleReconnectS: "8"
+  pmTeWhaleBuf2: "0.02"
   pmTeLiveSize: "13"
   pmTeLockLiveUsd: "0"
   pmTeMakerCancelBps: "1.0"

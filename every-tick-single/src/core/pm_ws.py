@@ -67,6 +67,7 @@ class PMState:
         self.last_ws_message_at: float = 0.0
         self.last_ws_message_kind: str = "never"
         self.last_tick_size_change_at: float = 0.0
+        self.stale_reconnects: int = 0     # dead-subscription watchdog fires
         # token_id -> current tick size (from tick_size_change events; a token
         # absent from the dict is at the default 0.01)
         self.tick_size: dict = {}
@@ -152,6 +153,35 @@ _external_apply_enabled: bool = False
 # window (stale winner asks). Default 0 = roll exactly at end (unchanged for all
 # trading bots). Set by ws_recorder via set_post_close_grace().
 _post_close_grace: float = 0.0
+
+# DEAD-SUBSCRIPTION WATCHDOG (2026-09-26, docs/strat-vacmaker-exec-20260926.md).
+# After an in-socket unsubscribe/subscribe at the bar boundary the venue can
+# send the new market's opening `book` snapshot and then NOTHING for hours,
+# while PONGs keep last_ws_message_at fresh — so every freshness gate passes on
+# a book frozen at T+0 (btc 09-17 18:39-19:39, 09-20 21:04-23:49: the bot's ask
+# matched the recorder's tape 240-270s EARLIER; the recorder's own feed was
+# healthy). If neither current token has had a book event for this many
+# seconds inside [start+10, end-1], drop the socket and reconnect (fresh
+# snapshot, ~1.5s gap). 0 disables (default: other bots unchanged).
+import os as _os
+_STALE_RECONNECT_S: float = float(_os.getenv("PM_WS_STALE_RECONNECT_S", "0"))
+_STALE_RECONNECT_MIN_GAP_S: float = 30.0
+_last_stale_reconnect: list = [0.0]
+
+
+def _book_feed_dead(now: float) -> bool:
+    if _STALE_RECONNECT_S <= 0 or pm_state.market_end_ts <= 0:
+        return False
+    if not (pm_state.market_start_ts + 10 <= now <= pm_state.market_end_ts - 1):
+        return False
+    ref = max(pm_state.last_up_book_ts, pm_state.last_down_book_ts,
+              pm_state.last_ws_connect_at)
+    if now - ref <= _STALE_RECONNECT_S:
+        return False
+    if now - _last_stale_reconnect[0] < _STALE_RECONNECT_MIN_GAP_S:
+        return False
+    _last_stale_reconnect[0] = now
+    return True
 
 
 def set_post_close_grace(secs: float) -> None:
@@ -566,6 +596,17 @@ async def run_pm_ws() -> None:
                             except Exception as exc:
                                 snippet = raw[:200].replace("\n", "\\n")
                                 log.error("PM WS processing error: %s  raw=%s", exc, snippet)
+
+                    if _book_feed_dead(time.time()):
+                        pm_state.stale_reconnects += 1
+                        log.warning(
+                            "PM WS book feed dead (no book event %.0fs, msgs=%s) — reconnecting  session=%d n=%d",
+                            time.time() - max(pm_state.last_up_book_ts, pm_state.last_down_book_ts),
+                            pm_state.last_ws_message_kind,
+                            pm_state.ws_session_id,
+                            pm_state.stale_reconnects,
+                        )
+                        break
 
                     # Live maker only: main's roll hook applies the prefetched
                     # market directly to pm_state at the boundary — detect the

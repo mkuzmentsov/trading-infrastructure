@@ -194,6 +194,7 @@ def post_signed_buy(clob, signed, order_type: str = "FAK") -> tuple[Optional[str
     2026-07-16: 230 shares @ ~2.1c avg on a 62-share 5c-quoted order)."""
     from py_clob_client_v2 import OrderType
 
+    LAST_POST_ERR[0] = ""
     try:
         ot = OrderType.GTC if str(order_type).upper() == "GTC" else OrderType.FAK
         resp = clob.post_order(signed, ot)
@@ -211,7 +212,15 @@ def post_signed_buy(clob, signed, order_type: str = "FAK") -> tuple[Optional[str
         if "does not exist" in str(exc).lower() or "no orderbook" in str(exc).lower():
             raise
         log.error("Market buy failed: %s", exc)
+        # callers log the reject reason into their order event (misses were
+        # 2,687 bare order=None rows 08-26..09-26; the reason lived in stdout)
+        LAST_POST_ERR[0] = str(exc)[:160]
         return None, False, None, None
+
+
+# last swallowed post_signed_buy exception text (single-threaded callers
+# read it right after a (None, False, ...) return)
+LAST_POST_ERR: list = [""]
 
 
 def post_signed_buy_fak(clob, signed):

@@ -144,3 +144,5 @@ Scratch: `/private/tmp/claude-501/-Users-maxkuzmentsov-development-projects-my-h
 | `s08_edge_vs_ask.py` | model-vs-ask selection with permutation null |
 | `s09_combined_ev.py` | 20-month accuracy × Sept ask EV |
 | `s10_robust.py` | per coin / month / year, ex-best/worst |
+
+**Follow-up (same day):** `strat-reversion-inbar-20260926.md`. The same prior is worthless mid-bar and as a vacmaker veto. N+2 is killed as a lane: t 2.3, gone at +2 min latency, t 1.55 on the 2026 holdout.
