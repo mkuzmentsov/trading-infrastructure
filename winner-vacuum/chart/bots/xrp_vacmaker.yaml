@@ -18,15 +18,17 @@ bot:
   liveMaxDailyLossUsd: "999"  # 09-01 user: dont halt xrp, let it run
   # 08-30 user: halts pause 1h then resume w/ fresh budget (episodes; 0=day)
   liveHaltCooldownS: "3600"
-  liveMaxOrderUsd: "24"
+  liveMaxOrderUsd: "12"
   liveQuoteWarmupSecs: "0"
   liveReconcileSecs: "30"
   liveTrading: "true"
   loopIntervalSecs: "300"
   paperMode: "false"
   pmTeEvalTl: "28"
-  pmTeLiveInflightUsd: "60"
-  pmTeLiveSize: "26"
+  pmTeLiveInflightUsd: "30"
+  # 2026-09-26 user: skip seen ask 0.99 (43% of stake, +$4/month); non-doge halved 26->13sh with ratchet fix (docs/strat-band-cap-sizing-20260926.md)
+  pmTeWhaleMaxSeen: "0.98"
+  pmTeLiveSize: "13"
   pmTeLockLiveUsd: "0"
   pmTeMakerCancelBps: "1.0"
   pmTeMakerRestPx: "0"
@@ -43,7 +45,7 @@ bot:
   pmTeToxicBrake: "0.05"
   pmTeRiskPersist: "1"
   pmTeWhaleCooldownS: "8"
-  pmTeDislocLadderUsd: "24"
+  pmTeDislocLadderUsd: "12"
   # 2026-08-22 (notes §33/§37): the vol CONDITION is removed, the DELAY stays.
   # Measured 08-18+ venue truth: tl 21-30 = 60% of our clips and -$74.51 at
   # 95.6% win, while tl<=20 runs 98.3-100% win / +3.29..+12.68% ROI. Ambient
@@ -51,7 +53,7 @@ bot:
   # the delay on vol was gating on noise. 0.01 = always-on; it is a DELAY not
   # a skip, so the clip still fires in the tl<=20 lane. Revert: set back to 10.
   pmTeWhaleVolDelayVol: "0.01"
-  pmTeWhaleLadderUsd: "48"
+  pmTeWhaleLadderUsd: "24"
   pmTeSize: "8"
   pmTeSnipeCap: "0"
   pmTeSnipeLiveUsd: "12"

@@ -116,6 +116,10 @@ WHALE_END = float(os.getenv("PM_TE_WHALE_END", "3"))
 WHALE_LADDER_USD = float(os.getenv("PM_TE_WHALE_LADDER_USD", "16"))
 WHALE_COOLDOWN = float(os.getenv("PM_TE_WHALE_COOLDOWN_S", "1.0"))
 WHALE_CAP = float(os.getenv("PM_TE_WHALE_CAP", "0.99"))
+# highest SEEN ask the whale loop will take; the order price is still
+# capped by WHALE_CAP. 0.98 skips the 0.99 grind (breakeven loss rate
+# ~0.9%, realised 1.3-1.6%; +$4 on 43% of stake 08-26..09-26).
+WHALE_MAX_SEEN = float(os.getenv("PM_TE_WHALE_MAX_SEEN", "0.99"))
 # Ladder clips beyond the first only on confirmed favorites: every laddered
 # loss bar (btc/hype 2026-08-17) was a mid-band double-down, while marginal
 # clips at >=0.94 ran 16/16. Clip 1 keeps the full MIN_ASK band.
@@ -266,7 +270,7 @@ class Bar:
                  "close_px", "live", "gtry", "maker_oid", "maker_side",
                  "maker_token", "maker_sh", "maker_fill0", "maker_cost0",
                  "maker_px", "whale", "whale_spent", "whale_last",
-                 "whale_delayed", "disloc_spent", "toxic")
+                 "whale_delayed", "disloc_spent", "toxic", "cap_logged")
 
     def __init__(self, ws: int):
         self.ws = ws
@@ -291,6 +295,7 @@ class Bar:
         self.whale_delayed = False       # vol-delay counterfactual logged
         self.disloc_spent = 0.0          # $ of cheap (<=DISLOC_PX) fills
         self.toxic = False               # ladder brake tripped (§59)
+        self.cap_logged = False          # inflight-cap skip logged once
 
 
 class TwapEdge:
@@ -808,16 +813,35 @@ class TwapEdge:
                     if now > ws + BAR_SECONDS + 900:
                         bar.settled = True
                         if bar.whale or (bar.live and bar.live.get("filled")):
+                            # release the inflight budget: the bar is over and
+                            # the sweeper redeems it. Skipping this ratcheted
+                            # live_inflight up until the cap blocked every
+                            # fire (eth/xrp dead from 2026-09-09).
+                            rel = sum(cl["cost"] for cl in bar.whale)
+                            if bar.live and bar.live.get("filled"):
+                                rel += bar.live["cost"]
+                            self.live_inflight = max(
+                                0.0, self.live_inflight - rel)
                             _event("PF_TE_SETTLE_ABANDONED", bar=ws,
                                    whale_clips=len(bar.whale),
+                                   released=round(rel, 4),
+                                   inflight=round(self.live_inflight, 2),
                                    note="outcome unresolvable; positions "
                                         "redeem via sweeper, pnl unbooked")
+                            bar.whale = []
                     continue
                 try:
                     await self._settle(bar, up)
                 except Exception as exc:
                     log.exception("settle %s: %s", ws, exc)
                     bar.settled = True
+                    # same leak as the abandoned path: a raise inside _settle
+                    # skipped the remaining whale-clip decrements
+                    if bar.whale:
+                        rel = sum(cl["cost"] for cl in bar.whale)
+                        self.live_inflight = max(
+                            0.0, self.live_inflight - rel)
+                        bar.whale = []
 
     async def _settle(self, bar: Bar, up: bool):
         bar.settled = True
@@ -1285,7 +1309,8 @@ class TwapEdge:
             ask = pm_state.up_ask if side == "UP" else pm_state.down_ask
             asz = (pm_state.up_ask_size if side == "UP"
                    else pm_state.down_ask_size)
-            if not ask or not asz or not (MIN_ASK <= ask <= WHALE_CAP):
+            if not ask or not asz or not (
+                    MIN_ASK <= ask <= min(WHALE_CAP, WHALE_MAX_SEEN)):
                 continue
             if bar.whale and ask < WHALE_LADDER_MIN_ASK:
                 continue
@@ -1326,6 +1351,11 @@ class TwapEdge:
         if sh < 5 or sh * ask < 1.05:
             return
         if self.live_inflight + sh * ask > LIVE_INFLIGHT_CAP:
+            # log once per bar: the whale loop rescans every 0.4s
+            if not bar.cap_logged:
+                bar.cap_logged = True
+                _event("PF_TE_LIVE_SKIP", bar=bar.ws, reason="inflight_cap",
+                       inflight=round(self.live_inflight, 2))
             return
         token = (pm_state.token_id_up if side == "UP"
                  else pm_state.token_id_down)

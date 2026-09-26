@@ -27,6 +27,8 @@ bot:
   paperMode: "false"
   pmTeEvalTl: "28"
   pmTeLiveInflightUsd: "60"
+  # 2026-09-26 user: skip seen ask 0.99 (43% of stake, +$4/month); non-doge halved 26->13sh with ratchet fix (docs/strat-band-cap-sizing-20260926.md)
+  pmTeWhaleMaxSeen: "0.98"
   pmTeLiveSize: "5"
   pmTeLockLiveUsd: "0"
   pmTeMakerCancelBps: "1.0"
