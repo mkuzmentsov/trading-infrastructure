@@ -68,5 +68,6 @@ curl -s "https://data-api.polymarket.com/positions?user=$W&sizeThreshold=0.1" | 
 import sys,json
 try: d=json.load(sys.stdin)
 except Exception: d=[]
+if not isinstance(d,list): print('positions: data-api returned', str(d)[:80]); d=[]
 v=sum(p.get('currentValue',0) for p in d)
 print(f'open positions: {len(d)}  value \${v:.2f}' + ''.join(f'\n  {p.get(\"title\",\"\")[:45]} {p.get(\"outcome\")} {p.get(\"size\",0):.1f}sh \${p.get(\"currentValue\",0):.2f}' for p in d[:8]))"
