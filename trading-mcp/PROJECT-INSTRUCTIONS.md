@@ -51,7 +51,7 @@ There is no bot loop — you do the analysis and place the orders yourself, on m
 |---|---|---|
 | Neg-risk basket arb | ⛔ closed — net-negative on all 224 events (best −0.0014); the taker fee cancels the ~1c gross edge exactly | a **fee-free** group shows `sell_field_net_edge > 0` |
 | `sum(ask) < 1` as a signal | ⛔ artefact of incomplete outcome sets | never — it is not an arb |
-| Combos / RFQ quoting | ⏸ catalog live, execution not open (all `pending`) | `polymarket_get_combo_markets().rfq_live` turns true |
+| Combos (RFQ parlays) | ✅ tradeable since MCP 0.17 (2026-09-27): `polymarket_combo_quote` / `_buy` / `_sell` / `_status` / `_positions`; quote verified live, accept path not yet exercised; cap PM_COMBO_MAX_USD=$10 | — |
 | 5m crypto up/down maker lanes | ⛔ closed separately — fast informed flow, adverse selection beats the rebate | a rewards pool ≥ ~$1,600/coin/day returns |
 | Liquidity-reward farming, long-dated | ✅ **open** — pools with zero qualifying competition exist | — |
 

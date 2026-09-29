@@ -35,7 +35,7 @@ spec:
         kubernetes.io/hostname: hetzner-k3s-cluster-pool-workers-finland-worker2
       containers:
         - name: trading-mcp
-          image: mkuzmentsov/trading-mcp:0.15
+          image: mkuzmentsov/trading-mcp:0.20
           # IfNotPresent: 0.12 was imported directly into the node's containerd
           # (docker-hub push stalled); a hub push later makes Always safe again.
           imagePullPolicy: IfNotPresent
@@ -53,6 +53,17 @@ spec:
               value: INFO
             - name: MCP_ALLOWED_HOSTS
               value: mcp.kuzmentsov.com
+            # pm_ops guards (server-side backstop; the autotrader's own rules are tighter)
+            - name: PM_DATA_DIR
+              value: /data
+            - name: PM_MAX_ORDER_USD
+              value: "10"
+            - name: PM_MAX_DAILY_BUY_USD
+              value: "50"
+            - name: PM_MAX_BUY_PRICE
+              value: "0.99"
+            - name: PM_WATCH_MODE
+              value: log
           # All secrets (MCP_AUTH_TOKEN + every venue's API keys) come from the
           # Secret created out-of-band via `kubectl create secret` — never committed.
           envFrom:
@@ -70,10 +81,17 @@ spec:
               port: http
             initialDelaySeconds: 15
             periodSeconds: 20
+          volumeMounts:
+            - name: data
+              mountPath: /data
           resources:
             requests:
               cpu: 50m
               memory: 128Mi
             limits:
               cpu: 500m
-              memory: 512Mi
+              memory: 768Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: trading-mcp-data

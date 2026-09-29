@@ -113,6 +113,227 @@ def _clob_client():
     return client
 
 
+# ----- Combos (RFQ parlays) — requester gateway ---------------------------
+
+_COMBO_CATALOG = "https://combos-rfq-api.polymarket.com/v1/rfq/combo-markets"
+_COMBO_GW = "https://combos-rfq-gateway-requester-api.polymarket.com"
+_COMBO_BASE = "/v1/requester/rfq"
+_EXCHANGE_V3 = "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"
+_BYTES32_ZERO = "0x" + "00" * 32
+_combo_cat: dict[str, Any] = {"ts": 0.0, "rows": []}
+
+
+def _combo_catalog(max_pages: int = 100) -> list[dict]:
+    """Full leg catalog, cached 5 min. The API ignores search params and
+    puts pending long-dated politics first, so we page it all."""
+    if time.time() - _combo_cat["ts"] < 300 and _combo_cat["rows"]:
+        return _combo_cat["rows"]
+    rows: list[dict] = []
+    cursor = None
+    for _ in range(max_pages):
+        params: dict[str, Any] = {"limit": 100}
+        if cursor:
+            params["cursor"] = cursor
+        d = httpx.get(_COMBO_CATALOG, params=params, headers=_UA, timeout=30).json()
+        rows.extend(d.get("markets") or [])
+        cursor = d.get("next_cursor")
+        if not cursor:
+            break
+    _combo_cat.update(ts=time.time(), rows=rows, truncated=bool(cursor))
+    return rows
+
+
+def _combo_resolve_legs(legs: list[str]) -> list[dict]:
+    """Each leg is '<slug>:<outcome>' (outcome = a name from the market's
+    outcomes, or YES/NO) or a raw combo position id. Returns
+    [{slug, outcome, leg_price, position_id}]; raises on unknown/pending legs."""
+    cat = _combo_catalog()
+    by_slug = {m.get("slug"): m for m in cat}
+    by_pid = {}
+    for m in cat:
+        for i, pid in enumerate(m.get("position_ids") or []):
+            by_pid[str(pid)] = (m, i)
+    out = []
+    for leg in legs:
+        leg = leg.strip()
+        if leg.isdigit():
+            if leg not in by_pid:
+                raise ValueError(f"position id {leg} not in combo catalog")
+            m, i = by_pid[leg]
+        else:
+            slug, _, oc = leg.rpartition(":")
+            if not slug:
+                raise ValueError(f"leg '{leg}' must be '<slug>:<outcome>'")
+            m = by_slug.get(slug)
+            if m is None:
+                raise ValueError(f"slug '{slug}' not in combo catalog")
+            names = [str(o).lower() for o in (m.get("outcomes") or [])]
+            ocl = oc.lower()
+            if ocl in names:
+                i = names.index(ocl)
+            elif ocl in ("yes", "no"):
+                i = 0 if ocl == "yes" else 1
+            else:
+                raise ValueError(f"outcome '{oc}' not in {m.get('outcomes')} for {slug}")
+        if m.get("pending"):
+            raise ValueError(f"leg {m.get('slug')} is pending — not quotable")
+        prices = m.get("outcome_prices") or []
+        out.append({"slug": m.get("slug"),
+                    "outcome": (m.get("outcomes") or ["YES", "NO"])[i],
+                    "leg_price": _f(prices[i]) if i < len(prices) else None,
+                    "position_id": str(m["position_ids"][i])})
+    if len({l["position_id"] for l in out}) != len(out):
+        raise ValueError("duplicate legs")
+    if not 2 <= len(out) <= 50:
+        raise ValueError("a combo needs 2–50 legs")
+    return out
+
+
+def _combo_ids() -> tuple[str, str, int]:
+    """(signer EOA, maker wallet, signature_type). The gateway rejects EOA (type 0)."""
+    from eth_account import Account
+
+    sig_type = int(os.environ.get("POLYMARKET_SIGNATURE_TYPE", "0"))
+    if sig_type not in (1, 2):
+        raise ValueError("combos need a Proxy (1) or Safe (2) wallet; EOA is rejected by the gateway")
+    signer = Account.from_key(os.environ["POLYMARKET_PK"]).address
+    maker = os.environ.get("POLYMARKET_FUNDER") or ""
+    if not maker:
+        raise ValueError("POLYMARKET_FUNDER (Safe/proxy wallet) not set")
+    return signer, maker, sig_type
+
+
+def _combo_call(method: str, path: str, body: dict | None = None) -> tuple[int, Any]:
+    """L2-HMAC-signed call to the requester gateway. The exact body bytes
+    that are signed are the bytes sent."""
+    from py_clob_client_v2.signing.hmac import build_hmac_signature
+
+    creds = _clob_client().creds
+    signer, _, _ = _combo_ids()
+    full = _COMBO_BASE + path
+    raw = json.dumps(body, separators=(",", ":")) if body is not None else ""
+    ts = str(int(time.time()))
+    sig = build_hmac_signature(creds.api_secret, ts, method, full, raw or None)
+    headers = dict(_UA, **{
+        "POLY_ADDRESS": signer, "POLY_API_KEY": creds.api_key,
+        "POLY_PASSPHRASE": creds.api_passphrase, "POLY_TIMESTAMP": ts,
+        "POLY_SIGNATURE": sig, "Content-Type": "application/json"})
+    r = httpx.request(method, _COMBO_GW + full, content=raw or None,
+                      headers=headers, timeout=30)
+    try:
+        return r.status_code, r.json()
+    except Exception:
+        return r.status_code, {"raw": r.text[:500]}
+
+
+def _combo_sign_order(position_id: str, maker_amt: int, taker_amt: int, side: int) -> dict:
+    """EIP-712 Exchange v3 Order (Safe/Proxy: plain 65-byte signature)."""
+    import secrets as _secrets
+
+    from eth_account import Account
+    from eth_account.messages import encode_typed_data
+
+    signer, maker, sig_type = _combo_ids()
+    msg = {"salt": _secrets.randbits(64), "maker": maker, "signer": signer,
+           "tokenId": int(position_id), "makerAmount": maker_amt,
+           "takerAmount": taker_amt, "side": side, "signatureType": sig_type,
+           "timestamp": int(time.time()), "metadata": _BYTES32_ZERO,
+           "builder": _BYTES32_ZERO}
+    typed = {
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"}, {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+                {"name": "verifyingContract", "type": "address"}],
+            "Order": [
+                {"name": "salt", "type": "uint256"}, {"name": "maker", "type": "address"},
+                {"name": "signer", "type": "address"}, {"name": "tokenId", "type": "uint256"},
+                {"name": "makerAmount", "type": "uint256"},
+                {"name": "takerAmount", "type": "uint256"}, {"name": "side", "type": "uint8"},
+                {"name": "signatureType", "type": "uint8"},
+                {"name": "timestamp", "type": "uint256"},
+                {"name": "metadata", "type": "bytes32"}, {"name": "builder", "type": "bytes32"}],
+        },
+        "primaryType": "Order",
+        "domain": {"name": "Polymarket CTF Exchange", "version": "3", "chainId": 137,
+                   "verifyingContract": _EXCHANGE_V3},
+        "message": msg,
+    }
+    signed = Account.sign_message(encode_typed_data(full_message=typed),
+                                  os.environ["POLYMARKET_PK"])
+    sig = signed.signature.hex()
+    return {"salt": str(msg["salt"]), "maker": maker, "signer": signer,
+            "tokenId": position_id, "makerAmount": str(maker_amt),
+            "takerAmount": str(taker_amt), "side": side, "signatureType": sig_type,
+            "timestamp": str(msg["timestamp"]), "builder": _BYTES32_ZERO,
+            "metadata": _BYTES32_ZERO, "signature": sig if sig.startswith("0x") else "0x" + sig}
+
+
+def _combo_summary(resp: dict, direction: str) -> dict:
+    q = resp.get("quote") or {}
+    req = resp.get("request") or {}
+    e6 = lambda k: _f(q.get(k)) / 1e6  # noqa: E731
+    total, net, maker_amt = e6("total_required_e6"), e6("net_receive_e6"), e6("maker_amount_e6")
+    out = {"rfq_id": resp.get("rfq_id"), "status": resp.get("status"),
+           "error": resp.get("error"), "expires_at": resp.get("expires_at"),
+           "combo_condition_id": req.get("condition_id"),
+           "combo_yes_position_id": req.get("yes_position_id")}
+    if q:
+        out.update(quote_id=q.get("quote_id"), price=e6("blended_price_e6"))
+        if direction == "BUY":
+            out.update(pay_usd=round(total, 4), shares=round(net, 4),
+                       fee_usd=round(total - maker_amt, 4),
+                       payoff_multiple=round(net / total, 2) if total else None)
+        else:
+            out.update(sell_shares=round(total, 4), receive_usd=round(net, 4))
+    return out
+
+
+def _combo_trade(legs: list[str], direction: str, size: float, limit_px: float,
+                 dry_run: bool) -> dict[str, Any]:
+    lg = _combo_resolve_legs(legs)
+    signer, maker, st = _combo_ids()
+    unit = "notional" if direction == "BUY" else "shares"
+    code, resp = _combo_call("POST", "/requests", {
+        "signer_address": signer, "maker_address": maker, "signature_type": st,
+        "leg_position_ids": [l["position_id"] for l in lg],
+        "direction": direction, "side": "YES",
+        "requested_size": {"unit": unit, "value_e6": str(int(round(size * 1e6)))}})
+    if code >= 400:
+        return {"http": code, "error": resp, "legs": lg}
+    summ = dict(_combo_summary(resp, direction), legs=lg)
+    q = resp.get("quote")
+    if not q or resp.get("status") != "AWAITING_REQUESTER_ACCEPTANCE":
+        return dict(summ, accepted=False, reason="no acceptable quote")
+    px = summ["price"]
+    ok = px <= limit_px if direction == "BUY" else px >= limit_px
+    if not ok:
+        return dict(summ, accepted=False,
+                    reason=f"price {px} {'>' if direction == 'BUY' else '<'} limit {limit_px}")
+    if dry_run:
+        return dict(summ, accepted=False, reason="dry_run")
+    req = resp.get("request") or {}
+    order = _combo_sign_order(str(req.get("yes_position_id")),
+                              int(q["maker_amount_e6"]), int(q["taker_amount_e6"]),
+                              0 if direction == "BUY" else 1)
+    rid = resp["rfq_id"]
+    code, acc = _combo_call("POST", f"/requests/{rid}/accept",
+                            {"quote_id": q["quote_id"], "signed_order": order})
+    if code >= 400:
+        return dict(summ, accepted=False, http=code, error=acc)
+    st_ = acc.get("status")
+    deadline = time.time() + 30
+    while st_ in ("EXECUTING", "AWAITING_MAKER_CONFIRMATION", "MINED", "RETRYING") \
+            and time.time() < deadline:
+        time.sleep(1.5)
+        c2, cur = _combo_call("GET", f"/requests/{rid}")
+        if c2 < 400:
+            acc, st_ = cur, cur.get("status")
+    return dict(summ, accepted=True, final_status=st_,
+                tx_hash=acc.get("tx_hash") or (acc.get("execution") or {}).get("tx_hash"),
+                error=acc.get("error"), raw_final=acc)
+
+
 def register(mcp: FastMCP) -> int:
     count = 0
 
@@ -483,32 +704,34 @@ def register(mcp: FastMCP) -> int:
                 "cheapest_buy_field": sorted(out, key=lambda x: x["sum_ask"])[:limit]}
 
     @mcp.tool()
-    def polymarket_get_combo_markets(limit: int = 25, search: str = "") -> dict[str, Any]:
-        """Catalog of markets usable as COMBO legs (multi-leg conjunction
-        positions priced by RFQ), plus whether combo trading is actually open.
+    def polymarket_get_combo_markets(limit: int = 25, search: str = "",
+                                     live_only: bool = True) -> dict[str, Any]:
+        """Catalog of markets usable as COMBO legs (multi-leg parlays priced by
+        RFQ: a combo YES pays $1 only if EVERY leg wins). Legs are quoted by
+        market makers in a ≤400 ms auction; place with polymarket_combo_buy.
 
-        A combo YES pays only if EVERY leg pays; the NO is the complement. Legs
-        are quoted by competing market makers in a 400ms auction, so a combo is
-        the way to express a correlated multi-market view without legging in
-        (and without paying the spread on each leg separately).
-
-        `rfq_live` reports whether quoting is enabled yet — while every market
-        reports `pending`, the catalog exists but no RFQ can be executed."""
-        params: dict[str, Any] = {"limit": min(limit, 100)}
+        Pages the WHOLE catalog (cached 5 min; ordered pending-politics-first,
+        so page one alone says nothing). `search` filters slug/title/tags
+        client-side (the API ignores it). live_only=True returns only quotable
+        legs. Use a leg as '<slug>:<outcome>' in the combo tools."""
+        allm = _combo_catalog()
+        live = [m for m in allm if not m.get("pending")]
+        pick = live if live_only else allm
         if search:
-            params["search"] = search
-        d = httpx.get("https://combos-rfq-api.polymarket.com/v1/rfq/combo-markets",
-                      params=params, headers=_UA, timeout=30).json()
-        mkts = d.get("markets") or []
+            q = search.lower()
+            pick = [m for m in pick if q in (m.get("slug") or "").lower()
+                    or q in (m.get("title") or "").lower()
+                    or any(q == str(t).lower() for t in (m.get("tags") or []))]
         rows = [{
             "slug": m.get("slug"), "title": m.get("title"),
-            "prices": m.get("outcome_prices"), "volume": _f(m.get("volume")),
-            "pending": m.get("pending"), "tags": m.get("tags"),
-            "condition_id": m.get("condition_id"),
-            "position_ids": m.get("position_ids"),
-        } for m in mkts[:limit]]
-        return {"rfq_live": any(not r["pending"] for r in rows),
-                "count": len(rows), "markets": rows}
+            "outcomes": m.get("outcomes"), "prices": m.get("outcome_prices"),
+            "volume": _f(m.get("volume")), "pending": m.get("pending"),
+            "tags": m.get("tags"),
+        } for m in pick[:limit]]
+        return {"rfq_live": bool(live), "scanned": len(allm),
+                "catalog_truncated": bool(_combo_cat.get("truncated")),
+                "live_count": len(live), "pending_count": len(allm) - len(live),
+                "matched": len(pick), "count": len(rows), "markets": rows}
 
     @mcp.tool()
     def polymarket_get_clob_market_info(condition_id: str) -> dict[str, Any]:
@@ -739,22 +962,43 @@ def register(mcp: FastMCP) -> int:
             shares: float,
             side: str = "BUY",
             execution: str = "maker",
+            expire_minutes: int = 0,
         ) -> dict[str, Any]:
-            """Place a CLOB order. execution='maker' (default) posts a GTC
+            """Place a CLOB order. execution='maker' (default) posts a
             post-only limit — the exchange REJECTS it if it would cross, a hard
             maker guarantee (zero fee + rebates/rewards). execution='taker'
             posts FAK (fill available up to price, kill rest) — only for
-            time-critical theses. side: BUY or SELL."""
+            time-critical theses. side: BUY or SELL.
+            expire_minutes > 0 (maker only) makes it GTD: the venue cancels it
+            by itself after that many minutes — use it so resting buys never
+            outlive the thesis between runs.
+            BUYs pass server guards (pm_guard_status): kill switch, per-order
+            $, daily $, max price. SELLs are never blocked."""
             from py_clob_client_v2 import OrderArgs, OrderType
 
+            from .pm_ops import guard_buy, record_order
+
+            side = side.upper()
+            usd = price * shares
+            if side == "BUY":
+                refusal = guard_buy(usd, price)
+                if refusal:
+                    return {"success": False, "error": f"GUARD: {refusal}"}
             client = _clob_client()
+            gtd = execution == "maker" and expire_minutes > 0
+            # venue rule: GTD expiration must sit ≥60 s beyond the intended life
+            exp = int(time.time()) + 60 + expire_minutes * 60 if gtd else 0
             args = OrderArgs(token_id=token_id, price=price, size=shares,
-                             side=side.upper(), expiration=0)
+                             side=side, expiration=exp)
             signed = client.create_order(args)
             if execution == "maker":
-                resp = client.post_order(signed, OrderType.GTC, post_only=True)
+                resp = client.post_order(signed, OrderType.GTD if gtd else OrderType.GTC,
+                                         post_only=True)
             else:
                 resp = client.post_order(signed, OrderType.FAK)
+            if resp.get("success") or resp.get("orderID"):
+                record_order(side, usd, token_id=token_id, price=price, shares=shares,
+                             execution=execution, order_id=resp.get("orderID"))
             return {"order_id": resp.get("orderID") or resp.get("order_id"),
                     "status": resp.get("status"), "success": resp.get("success"),
                     "making": resp.get("makingAmount"), "taking": resp.get("takingAmount"),
@@ -863,6 +1107,79 @@ def register(mcp: FastMCP) -> int:
             resp = _clob_client().cancel_order(OrderPayload(orderID=order_id))
             return resp if isinstance(resp, dict) else {"raw": str(resp)}
 
-        count += 5
+        @mcp.tool()
+        def polymarket_combo_quote(legs: list[str], amount_usd: float = 1.0) -> dict[str, Any]:
+            """PRICE DISCOVERY ONLY — never trades. Requests an RFQ quote for a
+            combo (parlay) BUY. legs: ['<slug>:<outcome>', ...] (2–50; outcome is
+            a name from the market's outcomes, e.g. 'Chiefs', or YES/NO).
+            Returns the best quote: price, pay_usd (incl fee), shares, fee_usd,
+            payoff_multiple, and the product of leg prices for comparison.
+            Venue limit 15 RFQs/min; quotes expire in seconds, so to trade use
+            polymarket_combo_buy (quotes AND accepts in one call)."""
+            r = _combo_trade(legs, "BUY", amount_usd, 0.0, True)
+            prod = 1.0
+            for l in r.get("legs", []):
+                prod *= l["leg_price"] or 0
+            r.pop("reason", None)
+            return dict(r, leg_price_product=round(prod, 4), accepted=False)
+
+        @mcp.tool()
+        def polymarket_combo_buy(legs: list[str], amount_usd: float, max_price: float,
+                                 dry_run: bool = True) -> dict[str, Any]:
+            """BUY a combo (parlay) YES: request an RFQ and, if the best quote's
+            blended price ≤ max_price, sign the Exchange-v3 order and ACCEPT in
+            the same call (quotes live only seconds), then poll to a terminal
+            state (~30 s). amount_usd = total spend INCLUDING fee.
+            dry_run=True (default) quotes and reports what it WOULD accept.
+            Server cap: amount_usd ≤ PM_COMBO_MAX_USD (default 10).
+            Returns final_status (FILLED/CONFIRMED + tx_hash, or FAILED/EXPIRED)
+            and rfq_id — polymarket_combo_status resumes a timed-out poll.
+            A timed-out create has an unknown outcome — never blindly retry."""
+            from .pm_ops import guard_buy, record_order
+
+            cap = float(os.environ.get("PM_COMBO_MAX_USD", "10"))
+            if amount_usd > cap:
+                return {"error": f"amount_usd {amount_usd} > PM_COMBO_MAX_USD {cap}"}
+            if not dry_run:
+                refusal = guard_buy(amount_usd, None)
+                if refusal:
+                    return {"accepted": False, "error": f"GUARD: {refusal}"}
+            r = _combo_trade(legs, "BUY", amount_usd, max_price, dry_run)
+            if r.get("accepted"):
+                record_order("BUY", amount_usd, combo=True, rfq_id=r.get("rfq_id"),
+                             final_status=r.get("final_status"))
+            return r
+
+        @mcp.tool()
+        def polymarket_combo_sell(legs: list[str], shares: float, min_price: float,
+                                  dry_run: bool = True) -> dict[str, Any]:
+            """SELL (exit early) combo shares you hold — same legs as the buy.
+            RFQ sized in shares; accepts only if blended price ≥ min_price.
+            dry_run=True (default) quotes only."""
+            return _combo_trade(legs, "SELL", shares, min_price, dry_run)
+
+        @mcp.tool()
+        def polymarket_combo_status(rfq_id: str) -> dict[str, Any]:
+            """Status of a combo RFQ after accept: EXECUTING / MINED / CONFIRMED /
+            FILLED (with tx hash) / FAILED / EXPIRED / CANCELED."""
+            code, resp = _combo_call("GET", f"/requests/{rfq_id}")
+            return resp if code < 400 else {"http": code, "error": resp}
+
+        @mcp.tool()
+        def polymarket_combo_positions(status: str = "OPEN", limit: int = 50) -> dict[str, Any]:
+            """Combo (parlay) positions of the wallet. status: OPEN | PARTIAL |
+            REDEEMABLE | RESOLVED_WIN | RESOLVED_LOSS | RESOLVED_PARTIAL | ALL.
+            Winners are expected to be auto-redeemed by the venue AutoRedeemer
+            (approved by the Safe); REDEEMABLE rows that linger need a manual
+            Router.redeem (not in this MCP). Also returns recent combo activity."""
+            p: dict[str, Any] = {"user": _wallet(), "limit": min(limit, 100)}
+            if status.upper() != "ALL":
+                p["status"] = status.upper()
+            pos = _get(_DATA, "/v2/positions/combos", p)
+            act = _get(_DATA, "/v2/activity/combos", {"user": _wallet(), "limit": 20})
+            return {"positions": pos.get("data", pos) if isinstance(pos, dict) else pos,
+                    "activity": act.get("data", act) if isinstance(act, dict) else act}
+
+        count += 10
 
     return count

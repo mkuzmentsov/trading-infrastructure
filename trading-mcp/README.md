@@ -199,7 +199,23 @@ Orders must use the **proxy** wallet as funder/maker, not the signer EOA.
 - `polymarket_get_clob_market_info(condition_id)` — authoritative tick size, min order size,
   base fees, live rewards config, RFQ status. Gamma's copy of the reward config lags; this one doesn't.
 - `polymarket_get_combo_markets()` — catalog of combo (multi-leg conjunction) legs, plus `rfq_live`.
-  As of 2026-09-08 every market is `pending` — combos are **not executable yet**.
+  Pages the whole catalog (cached 5 min); `search` filters client-side.
+- `polymarket_combo_quote(legs, amount_usd)` — price-only RFQ; legs = `['<slug>:<outcome>', ...]`.
+- `polymarket_combo_buy(legs, amount_usd, max_price, dry_run=True)` / `polymarket_combo_sell(legs, shares, min_price, dry_run=True)`
+  — RFQ + accept in ONE call (quotes live seconds); Exchange-v3 EIP-712 order; Safe/Proxy wallets only;
+  cap `PM_COMBO_MAX_USD` (default $10). `polymarket_combo_status(rfq_id)`, `polymarket_combo_positions(status)`.
+
+**Ops layer (`pm_ops.py`, state on PVC `/data`):**
+- `polymarket_get_live_games(state, search)` — Polymarket's own sports feed (score/period/live/ended,
+  `cancelled_or_postponed`) + real books for the moneyline.
+- Guards on every BUY (`place_order`, `combo_buy`): `PM_TRADING_ENABLED`, `PM_MAX_ORDER_USD` (10),
+  `PM_MAX_DAILY_BUY_USD` (50), `PM_MAX_BUY_PRICE` (0.99), `/data/KILL`. `pm_guard_status()`,
+  `pm_kill_switch(reason)` (clear only by hand: `kubectl -n trading-mcp exec deploy/trading-mcp -- rm /data/KILL`).
+- `pm_journal_write/read/delete/log` — memory across runs. `pm_queue_list/ack` — watcher → Claude hand-off.
+- Watcher thread (`PM_WATCH_MODE=log`, every 120 s): logs ended-game winners with a real ask ≤ 0.97 and
+  live mid jumps ≥ 0.15/5 min to `/data/watch.jsonl` + queue. **No auto-buy** — `pm_watch_stats(hours)`
+  first shows whether that inventory exists.
+- `place_order(..., expire_minutes=N)` → GTD maker order; `polymarket_cancel_all()`.
 
 **Books & prices:**
 - `polymarket_get_book(token_id)` — one book with depth-within-2c and a THIN warning.

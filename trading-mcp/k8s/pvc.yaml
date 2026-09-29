@@ -1,0 +1,13 @@
+# Persistent state for pm_ops: journal, queue, order ledger (daily buy cap),
+# watcher log, KILL flag. 10Gi = hcloud minimum volume size.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: trading-mcp-data
+  namespace: trading-mcp
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: hcloud-volumes
+  resources:
+    requests:
+      storage: 10Gi

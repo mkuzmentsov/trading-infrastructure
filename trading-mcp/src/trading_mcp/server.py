@@ -25,6 +25,7 @@ from .exchanges import (
     kraken_futures,
     mexc,
     okx,
+    pm_ops,
     polymarket,
     whitebit,
 )
@@ -39,7 +40,7 @@ def _register_all() -> None:
     summary: list[str] = []
     for module in (
         binance, kraken, kraken_futures, hyperliquid, whitebit,
-        bybit, mexc, bitget, okx, polymarket, aggregator,
+        bybit, mexc, bitget, okx, polymarket, pm_ops, aggregator,
     ):
         short = module.__name__.rsplit(".", 1)[-1]
         try:

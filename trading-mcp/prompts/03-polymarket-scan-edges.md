@@ -21,8 +21,8 @@ Date header, tables, one-line verdict per lane. No filler.
    2026-09-08 the whole venue was net-negative (best −0.0014); a positive row is news, so
    re-verify it with `polymarket_get_books` on every leg before believing it.
 
-3. **COMBOS** — `polymarket_get_combo_markets(limit=5)`. Report `rfq_live` only. If it is still
-   false, one line: "combos not executable". Do not analyze the catalog.
+3. **COMBOS** — `polymarket_get_combo_markets(limit=5)`. Report `rfq_live` and `live_count`. The
+   venue is live; price specific ideas with `polymarket_combo_quote(legs=['<slug>:<outcome>', ...])`.
 
 4. **CHEAP BETS** — `polymarket_scan_cheap_longshots(max_price=0.10, min_liquidity=1000)`.
    Flag `fee_free` (Geopolitics — 0 taker AND 0 maker fee) and `holding_rewards` rows separately.
