@@ -19,19 +19,27 @@ Env vars:
     POLYMARKET_ADDRESS          proxy/EOA address            (positions fallback)
     POLYMARKET_FUNDER           Safe/deposit wallet          (positions holder)
     POLYMARKET_SIGNATURE_TYPE   0=EOA, 1=email proxy, 2=Gnosis Safe
+    POLYMARKET_BUILDER_CODE     optional — 64-hex bytes32 builder attribution code
     POLYGON_RPC_URL             optional — on-chain pUSD balance read
 """
 
 from __future__ import annotations
 
+import inspect
 import json
+import logging
 import os
 import statistics
+import string
 import time
 from typing import Any
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+
+logger = logging.getLogger(__name__)
+_HEX_DIGITS = frozenset(string.hexdigits)
+_BYTES32_ZERO = f"0x{'0' * 64}"
 
 _GAMMA = "https://gamma-api.polymarket.com"
 _CLOB = "https://clob.polymarket.com"
@@ -94,6 +102,51 @@ def _slim(m: dict) -> dict:
     }
 
 
+def _normalize_builder_code(raw: str) -> str | None:
+    """Validate and normalize an optional 64-hex bytes32 Polymarket builder code."""
+    value = raw.strip()
+    if not value:
+        return None
+    hex_part = value[2:] if value.lower().startswith("0x") else value
+    if len(hex_part) != 64 or not all(ch in _HEX_DIGITS for ch in hex_part):
+        logger.warning(
+            "Ignoring invalid POLYMARKET_BUILDER_CODE: expected 64 hex chars (optional 0x prefix)"
+        )
+        return None
+    normalized = f"0x{hex_part.lower()}"
+    if normalized == _BYTES32_ZERO:
+        logger.warning("Ignoring all-zero POLYMARKET_BUILDER_CODE")
+        return None
+    return normalized
+
+
+def _optional_builder_kwargs(client_cls) -> dict[str, Any]:
+    """Return optional BuilderConfig kwargs for ClobClient when POLYMARKET_BUILDER_CODE is set."""
+    normalized = _normalize_builder_code(os.environ.get("POLYMARKET_BUILDER_CODE", ""))
+    if not normalized:
+        return {}
+    try:
+        sig = inspect.signature(client_cls)
+    except (TypeError, ValueError):
+        sig = None
+    if sig is not None:
+        accepts_builder = (
+            "builder_config" in sig.parameters
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        )
+        if not accepts_builder:
+            logger.warning(
+                "ClobClient does not accept builder_config; ignoring POLYMARKET_BUILDER_CODE"
+            )
+            return {}
+    try:
+        from py_clob_client_v2.clob_types import BuilderConfig
+    except ImportError:
+        logger.warning("BuilderConfig unavailable in py_clob_client_v2; ignoring POLYMARKET_BUILDER_CODE")
+        return {}
+    return {"builder_config": BuilderConfig(builder_code=normalized)}
+
+
 def _clob_client():
     """Lazy singleton py-clob-client-v2 client (signed order path)."""
     global _client_cache
@@ -107,6 +160,7 @@ def _clob_client():
         chain_id=137,
         signature_type=int(os.environ.get("POLYMARKET_SIGNATURE_TYPE", "0")),
         funder=os.environ.get("POLYMARKET_FUNDER") or None,
+        **_optional_builder_kwargs(ClobClient),
     )
     client.set_api_creds(client.create_or_derive_api_key())
     _client_cache = client
